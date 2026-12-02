@@ -80,6 +80,12 @@ Den Status zeigt `http://<server-ip>:47823/health`, im Feld `reweSession.loggedI
 
 ---
 
+## Android mit Termux und Codex
+
+Für den Betrieb vollständig auf einem Android-Gerät gibt es eine [Anleitung mit Termux, Codex und Browser-Extension](docs/android-termux-codex.md). Dieser Weg benötigt weder Docker noch Termux:X11 und setzt eine funktionierende Codex-CLI in Termux voraus.
+
+---
+
 ## Mit Claude verbinden
 
 ### Claude Code
