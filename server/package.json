@@ -6,7 +6,8 @@
   "main": "http-server.js",
   "scripts": {
     "start": "node http-server.js",
-    "start:stdio": "node server.js"
+    "start:stdio": "node server.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",

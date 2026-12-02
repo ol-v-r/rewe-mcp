@@ -122,7 +122,7 @@ export function registerTools(server, callExtension, { loginStatus } = {}) {
       const result = await fn(args);
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     } catch (e) {
-      return { content: [{ type: "text", text: `Fehler: ${e.message}` }], isError: true };
+      return { content: [{ type: "text", text: JSON.stringify({ error: e.message, ...(e.details || {}) }) }], isError: true };
     }
   };
 
@@ -153,7 +153,7 @@ export function registerTools(server, callExtension, { loginStatus } = {}) {
     "rewe_get_product",
     {
       title: "REWE-Produktdetails",
-      description: "Prüft ein Produkt anhand der productId (Titel, ob im gewählten Markt gelistet).",
+      description: "Produktdetails: Preis, Packungsgröße, Zutaten, Allergene, Herkunft und explizite Tierwohl-/Bio-/Kükentöten-Belege. null/leer heißt nicht verifiziert. Regional-Label/Herstelleradresse beweisen keine regionale Herkunft.",
       inputSchema: { productId: z.string().describe("productId aus rewe_search_products") },
     },
     (args) => run(shop.product, args)
@@ -175,7 +175,7 @@ export function registerTools(server, callExtension, { loginStatus } = {}) {
     "rewe_add_to_cart",
     {
       title: "In den REWE-Warenkorb legen",
-      description: "Legt ein Produkt in den Warenkorb (erhöht die vorhandene Menge). Es wird nichts bestellt oder bezahlt.",
+      description: "Erhöht die Menge, serialisiert Änderungen und prüft den Warenkorb danach. Nicht idempotent: bei Fehler erst Warenkorb prüfen; nie blind wiederholen. Keine Bestellung/Bezahlung.",
       inputSchema: {
         productId: z.string().describe("productId aus rewe_search_products"),
         quantity: z.number().int().min(1).max(MAX_QUANTITY).default(1).describe("Wie viele Stück hinzufügen"),
@@ -188,7 +188,7 @@ export function registerTools(server, callExtension, { loginStatus } = {}) {
     "rewe_set_cart_quantity",
     {
       title: "Menge im REWE-Warenkorb setzen",
-      description: "Setzt die Menge eines Produkts im Warenkorb auf einen festen Wert. 0 entfernt das Produkt.",
+      description: "Setzt eine absolute Menge (0 entfernt), prüft anschließend die tatsächlich beobachtete Menge. Bei unbekanntem Ergebnis erst Warenkorb prüfen.",
       inputSchema: {
         productId: z.string().describe("productId des Produkts"),
         quantity: z.number().int().min(0).max(MAX_QUANTITY).describe("Neue Menge (0 = entfernen)"),

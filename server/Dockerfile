@@ -11,7 +11,7 @@ RUN npm ci --omit=dev \
  && npx playwright install --with-deps chrome \
  && mkdir -p /data && chown pwuser:pwuser /data
 
-COPY lib.js shop.js browser.js oauth.js http-server.js start.sh ./
+COPY lib.js shop.js product-details.js browser.js oauth.js http-server.js start.sh ./
 RUN chmod +x start.sh
 
 USER pwuser
