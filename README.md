@@ -13,9 +13,9 @@ Bestellen und bezahlen kann der Server bewusst **nicht**. Den Einkauf schließt 
 | Tool | Was es macht |
 |---|---|
 | `rewe_search_products` | Produktsuche mit Preis, **Grundpreis (€/kg bzw. €/l)**, Verfügbarkeit und Angeboten (Normalpreis, Rabatt). Standardmäßig nach dem günstigsten Grundpreis sortiert, optional nur Angebote. |
-| `rewe_get_product` | Details und Verfügbarkeit im gewählten Markt |
+| `rewe_get_product` | Preis, Verfügbarkeit, Packungsgröße, Zutaten/Allergene sowie explizite Tierwohl-, Bio-, Eier- und Herkunftsangaben mit Belegtext |
 | `rewe_get_cart` | Warenkorb mit Warenwert, Pfand, Servicegebühr, Mindestbestellwert |
-| `rewe_add_to_cart` | Produkt hinzufügen (Menge erhöhen) |
+| `rewe_add_to_cart` | Produkt hinzufügen (Menge erhöhen), anschließend tatsächliche Menge prüfen |
 | `rewe_set_cart_quantity` | Menge setzen, `0` entfernt das Produkt |
 | `rewe_get_order_history` | Bisherige Bestellungen (Datum, Abholung, Summe, Vorschau) |
 | `rewe_get_order` | Einzelne Bestellung mit allen Artikeln, inkl. tatsächlich gelieferter Menge bzw. Gewicht |
@@ -209,3 +209,11 @@ extension/           Chrome-Extension (Kilopreis-Sortierung + optionale Brücke)
 - Dies ist ein **privates Hobbyprojekt**, ohne Verbindung zur REWE Group. Es nutzt dieselben Seiten und internen Schnittstellen wie der Onlineshop im Browser. Ändert REWE den Shop, kann einzelnes nicht mehr funktionieren.
 - Gedacht ist es für den **eigenen Einkauf mit dem eigenen Konto**. Bitte geh sparsam mit Anfragen um.
 - **Pfand:** Ob REWE das Pfand bereits im Warenwert mitzählt, ist noch nicht abschließend geprüft. Vergleiche `totalEur` im Zweifel mit der Anzeige auf rewe.de.
+
+## Produktinformationen und verifizierte Warenkorbänderungen
+
+`rewe_get_product` gibt die auf der Produktseite erkannten Angaben mit Belegtext zurück. Dazu gehören `welfare`, `eggSize`, `origin`, `ingredients`, `allergens` und die beschrifteten Originalangaben in `productInformation`. `null` oder eine leere Liste bedeutet **nicht verifiziert**, nicht „nein“. Widersprüchliche Angaben erzeugen Warnungen. Herstelleradressen und ein „Regional“-Label werden nicht als regionale Herkunft ausgelegt. Der Server legt keine Einkaufspräferenzen oder erlaubten Haltungsformen fest. Preise gelten für den gewählten Markt; ohne Preis/Listing wird die Verfügbarkeit nicht bestätigt.
+
+Warenkorbänderungen werden innerhalb eines Server-Prozesses nacheinander ausgeführt und danach erneut gelesen. Die Antwort nennt `previousQuantity`, `requestedQuantity`, die tatsächlich beobachtete `quantity` und `verified`. Geht nur die Schreibantwort verloren, kann die Nachprüfung den Erfolg trotzdem bestätigen. Bei unbekanntem Ergebnis oder abweichender Menge liefert das Tool einen Fehler mit strukturierten Details; es wiederholt den Schreibaufruf nicht automatisch. **Eine Addition nie blind wiederholen**: erst den Warenkorb prüfen und gegebenenfalls eine absolute Menge setzen. Manuelle Änderungen oder weitere Server-Prozesse können weiterhin gleichzeitig eingreifen. Ohne lesbaren aktuellen Warenkorb wird keine Änderung gesendet.
+
+Tests: `cd server && npm test`. Die Tests verwenden synthetisches Produkt-HTML und simulierte Warenkörbe, einschließlich eines MCP-Client/Server-Tests. Sie ersetzen keinen Test gegen eine aktuelle angemeldete REWE-Sitzung.

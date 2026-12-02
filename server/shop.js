@@ -1,6 +1,7 @@
 // REWE-Shop-Logik. Alle Anfragen laufen über die Extension (shopFetch) im REWE-Tab des Nutzers;
 // hier wird nur ausgewertet und in kompakte, lesbare Antworten übersetzt.
 import { parse } from "node-html-parser";
+import { extractProductDetails } from "./product-details.js";
 
 const BASKET_HEADERS = {
   pragma: "no-cache",
@@ -155,11 +156,19 @@ export function createShop(callExtension, { loginUrl } = {}) {
   }
 
   // Preisdaten von der Produktseite (Normalpreis, Rabatt, Gültigkeit, Bestelllimit)
-  async function productData(productId) {
+  async function productPage(productId) {
     const html = await getHtml(`/shop/p/x/${encodeURIComponent(productId)}`);
     const store = parse(html).querySelector('script[id^="pdpr-propstore"]');
     if (!store) throw new Error(`Produkt ${productId} nicht gefunden`);
-    return JSON.parse(store.text).productData || {};
+    const data = JSON.parse(store.text).productData || {};
+    if (data.productId != null && String(data.productId) !== String(productId)) {
+      throw new Error('REWE returned a different product; details cannot be verified');
+    }
+    return { data, html };
+  }
+
+  async function productData(productId) {
+    return (await productPage(productId)).data;
   }
 
   async function withOfferDetails(products) {
@@ -237,15 +246,23 @@ export function createShop(callExtension, { loginUrl } = {}) {
   // ---------- Produkt ----------
 
   async function product({ productId }) {
-    const data = await productData(productId);
-    if (!data.listingId) throw new Error(`Produkt ${productId} ist im gewählten Markt nicht verfügbar`);
+    const { data, html } = await productPage(productId);
+    const pricing = data.pricing || {};
+    const price = eur(pricing.price);
     return {
-      productId: data.productId,
-      title: data.productName,
-      listingId: data.listingId,
-      marketCode: data.marketCode,
-      serviceType: data.storeServiceType,
-      url: `https://www.rewe.de/shop/p/${data.slug || "x"}/${data.productId}`,
+      productId: data.productId ?? productId,
+      title: data.productName ?? null,
+      listingId: data.listingId ?? null,
+      available: !!data.listingId && price != null,
+      marketCode: data.marketCode ?? null,
+      serviceType: data.storeServiceType ?? null,
+      priceEur: price,
+      regularPriceEur: pricing.regularPrice > pricing.price ? eur(pricing.regularPrice) : null,
+      discountPercent: pricing.discount?.rate ?? null,
+      pricing: pricing,
+      ...extractProductDetails(html, data),
+      url: 'https://www.rewe.de/shop/p/' + (data.slug || 'x') + '/' + (data.productId ?? productId),
+      checkedAt: new Date().toISOString(),
     };
   }
 
@@ -316,7 +333,9 @@ export function createShop(callExtension, { loginUrl } = {}) {
   async function rawBasket() {
     const { id } = await basketState();
     if (!id) return null;
-    return basketRequest(`/shop/api/baskets/${id}?includeTimeslot=false`, "GET");
+    const basket = await basketRequest('/shop/api/baskets/' + encodeURIComponent(id) + '?includeTimeslot=false', 'GET');
+    if (!Array.isArray(basket?.lineItems)) throw new Error('Unrecognized cart response; quantities cannot be verified');
+    return basket;
   }
 
   async function cart() {
@@ -325,24 +344,85 @@ export function createShop(callExtension, { loginUrl } = {}) {
     return summarizeBasket(b);
   }
 
-  async function setQuantity({ productId, quantity }) {
-    const p = await product({ productId });
-    let b;
-    if (quantity <= 0) {
-      const { id } = await basketState();
-      if (!id) throw new Error("Kein Warenkorb vorhanden");
-      b = await basketRequest(`/shop/api/baskets/${id}/listings/${p.listingId}`, "DELETE");
-    } else {
-      b = await basketRequest(`/shop/api/baskets/listings/${p.listingId}`, "POST", { quantity, includeTimeslot: false });
-    }
-    const basket = b?.lineItems ? summarizeBasket(b) : await cart();
-    return { productId: p.productId, title: p.title, quantity, cart: basket };
+  // Serialize cart changes in this server instance, including add's read/modify/write.
+  // External/manual edits can still race; the response reports the observed quantity.
+  let mutationTail = Promise.resolve();
+  function serialized(fn) {
+    const result = mutationTail.then(fn);
+    mutationTail = result.catch(() => {});
+    return result;
   }
 
-  async function addToCart({ productId, quantity = 1 }) {
-    const b = await rawBasket();
-    const line = (b?.lineItems || []).find((li) => String(li.product?.productId) === String(productId));
-    return setQuantity({ productId, quantity: (line?.quantity || 0) + quantity });
+  function validateQuantity(quantity, minimum = 0) {
+    if (!Number.isInteger(quantity) || quantity < minimum || quantity > 50) {
+      throw new Error('quantity must be an integer between ' + minimum + ' and 50');
+    }
+  }
+
+  function observedQuantity(basket, productId) {
+    const lines = (basket?.lineItems || []).filter(li => String(li.product?.productId) === String(productId));
+    return lines.reduce((n, li) => n + (li.quantity || 0), 0);
+  }
+
+  async function setQuantityInternal({ productId, quantity }, before) {
+    validateQuantity(quantity);
+    before ??= await rawBasket();
+    if (!before) throw new Error('Cannot verify current cart. Log into REWE and select the market first. No change sent.');
+    const previousQuantity = observedQuantity(before, productId);
+    if (previousQuantity === quantity) {
+      return { productId, previousQuantity, requestedQuantity: quantity, quantity, verified: true, changed: false, cart: summarizeBasket(before) };
+    }
+    // Use minimal listing metadata for mutations; detailed page parsing is read-only.
+    const p = await productData(productId);
+    if (!p.listingId) throw new Error('Product is not listed in the selected market. No change sent.');
+    let mutationError = null;
+    try {
+      if (quantity === 0) {
+        const { id } = await basketState();
+        if (!id) throw new Error('No cart ID found');
+        await basketRequest('/shop/api/baskets/' + encodeURIComponent(id) + '/listings/' + encodeURIComponent(p.listingId), 'DELETE');
+      } else {
+        await basketRequest('/shop/api/baskets/listings/' + encodeURIComponent(p.listingId), 'POST', { quantity, includeTimeslot: false });
+      }
+    } catch (e) {
+      mutationError = e.message;
+    }
+    // Never automatically retry a write, even if its response was lost.
+    let after;
+    try { after = await rawBasket(); } catch (e) {
+      const error = new Error('Cart change outcome is unknown. Read the cart before any retry.');
+      error.details = { productId, previousQuantity, requestedQuantity: quantity, verified: false, outcome: 'unknown', mutationError, verificationError: e.message, safeToRepeatAdd: false };
+      throw error;
+    }
+    if (!after) {
+      const error = new Error('Cart could not be verified after the change. Read the cart before any retry.');
+      error.details = { productId, previousQuantity, requestedQuantity: quantity, verified: false, outcome: 'unknown', mutationError, safeToRepeatAdd: false };
+      throw error;
+    }
+    const actual = observedQuantity(after, productId);
+    const result = { productId: p.productId ?? productId, title: p.productName, previousQuantity, requestedQuantity: quantity, quantity: actual, verified: actual === quantity, changed: actual !== previousQuantity, cart: summarizeBasket(after) };
+    if (mutationError) result.mutationWarning = mutationError;
+    if (!result.verified) {
+      const error = new Error('Observed cart quantity differs from requested quantity. Inspect the cart; do not blindly repeat an add.');
+      error.details = { ...result, outcome: 'quantity_mismatch', safeToRepeatAdd: false };
+      throw error;
+    }
+    return result;
+  }
+
+  function setQuantity(args) {
+    return serialized(() => setQuantityInternal(args));
+  }
+
+  function addToCart({ productId, quantity = 1 }) {
+    return serialized(async () => {
+      validateQuantity(quantity, 1);
+      const before = await rawBasket();
+      if (!before) throw new Error('Cannot verify current cart. No addition sent.');
+      const target = observedQuantity(before, productId) + quantity;
+      validateQuantity(target);
+      return setQuantityInternal({ productId, quantity: target }, before);
+    });
   }
 
   // ---------- Bestellungen ----------
